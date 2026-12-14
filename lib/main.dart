@@ -90,8 +90,126 @@ class Game extends State<Drive>
     setState(() => mode = 2);
   }
 
+  int ride = 0, cash = 40, stars = 0;
+  bool get foot => ride < 0;
+  Offset get pos => Offset(x, z);
+  final parked = [Offset.zero, const Offset(4, 3), const Offset(-4, 3)];
+  final angles = [0.0, 0.0, 0.0];
+  static const fleet = ['AUTO', 'CAR', 'BIKE'];
+  static const shops = [
+    Offset(6, 12),
+    Offset(-6, 12),
+    Offset(38, 44),
+    Offset(-38, -20),
+  ];
+  final trail = <Offset>[];
+  Offset cop = Offset.zero;
+  double siren = 0, heading = 0, notice = 0, tea = 0;
+  String message = '';
+  int near(List<Offset> items, double range, {int skip = -1}) {
+    int k = -1;
+    for (int i = 0; i < items.length; i++) {
+      final d = (pos - items[i]).distance;
+      if (i != skip && d < range) {
+        k = i;
+        range = d;
+      }
+    }
+    return k;
+  }
+
+  void say(String s) {
+    message = s;
+    notice = 2;
+  }
+
+  void changeRide() {
+    keys.clear();
+    v = 0;
+    if (!foot) {
+      parked[ride] = pos;
+      angles[ride] = a;
+      ride = -1;
+      for (final turn in [pi / 2, -pi / 2, 0.0, pi]) {
+        final p = pos + Offset(sin(a + turn), cos(a + turn)) * 2;
+        if (road(p.dx, p.dy)) {
+          x = p.dx;
+          z = p.dy;
+          break;
+        }
+      }
+      say('Blue dots = rides');
+    } else {
+      final k = near(parked, 3.3);
+      if (k < 0) {
+        say('Blue dots = parked rides');
+        return;
+      }
+      ride = k;
+      x = parked[k].dx;
+      z = parked[k].dy;
+      a = angles[k];
+      say(fleet[k]);
+    }
+  }
+
+  void buy(int i) {
+    if (i < 0 || i >= shops.length || (shops[i] - pos).distance >= 4) return;
+    final price = i.isEven ? 10 : 20;
+    if (cash < price) {
+      say('Earn more from deliveries');
+      return;
+    }
+    cash -= price;
+    if (i.isEven) {
+      tea = 30;
+      say('Masala chai • Fast sprint 30s');
+    } else {
+      boost = 1;
+      tea = 45;
+      say('Thali • Boost full + sprint 45s');
+    }
+  }
+
+  void chase(double dt) {
+    notice = max(0, notice - dt);
+    tea = max(0, tea - dt);
+    if (stars == 0) return;
+    siren -= dt;
+    if (siren <= 0) {
+      stars = 0;
+      say('Chase over');
+      return;
+    }
+    if ((pos - trail.last).distance > .65) trail.add(pos);
+    double step = (5 + stars * 1.6) * dt;
+    while (trail.length > 1 && (trail.first - cop).distance <= step) {
+      step -= (trail.first - cop).distance;
+      cop = trail.removeAt(0);
+    }
+    final delta = trail.first - cop;
+    if (delta.distance > .001) {
+      heading = atan2(delta.dx, delta.dy);
+      cop += delta * (min(step, delta.distance) / delta.distance);
+    }
+    if ((cop - pos).distance < 1.9) {
+      final fine = min(cash, 25 * stars);
+      cash -= fine;
+      stars = 0;
+      v = 0;
+      hit = 1;
+      say('Stopped • Fine Rs $fine');
+    }
+  }
+
   void start(bool timed) {
     keys.clear();
+    parked.setAll(0, [Offset.zero, const Offset(4, 3), const Offset(-4, 3)]);
+    angles.fillRange(0, 3, 0);
+    stars = ride = 0;
+    cash = 40;
+    notice = tea = 0;
+    trail.clear();
     race = timed;
     mode = 1;
     n = 0;
@@ -121,9 +239,10 @@ class Game extends State<Drive>
         best = max(best, n);
         keys.clear();
       }
+      chase(dt);
       hit = max(0, hit - dt);
       flash = max(0, flash - dt);
-      bool nitro = keys.contains('BOOST') && boost > 0.02;
+      bool nitro = !foot && keys.contains('BOOST') && boost > 0.02;
       boost = (boost + dt * (nitro ? -.45 : .10)).clamp(0, 1);
       double target = nitro
           ? 25
@@ -132,10 +251,25 @@ class Game extends State<Drive>
           : keys.contains('REV')
           ? -7
           : 0;
+      if (foot) {
+        target = keys.contains('GO')
+            ? (keys.contains('BOOST') ? (tea > 0 ? 11 : 7) : 4)
+            : keys.contains('REV')
+            ? -3
+            : 0;
+      } else if (ride == 1) {
+        target *= 1.26;
+      } else if (ride == 2) {
+        target *= 1.13;
+      }
       v += (target - v) * min(1, dt * (keys.contains('REV') ? 5 : 2.4));
       a +=
           dt *
-          1.78 *
+          (foot
+              ? 2.6
+              : ride == 2
+              ? 2.2
+              : 1.78) *
           ((keys.contains('R') ? 1 : 0) - (keys.contains('L') ? 1 : 0));
       double u = x + sin(a) * v * dt, w = z + cos(a) * v * dt;
       if (road(u, w)) {
@@ -146,13 +280,38 @@ class Game extends State<Drive>
         hit = .15;
       }
       for (int i = 0; i < 10; i++) {
-        if (hit <= 0 && (car(i) - Offset(x, z)).distance < 2.1) {
+        if (!foot && hit <= 0 && (car(i) - Offset(x, z)).distance < 2.1) {
+          if (stars == 0) {
+            cop = pos;
+            for (final dir in [
+              a + pi,
+              a,
+              a + pi / 2,
+              a - pi / 2,
+              0.0,
+              pi,
+              pi / 2,
+              -pi / 2,
+            ]) {
+              final p = pos + Offset(sin(dir), cos(dir)) * 12;
+              if (road(p.dx, p.dy) && road((x + p.dx) / 2, (z + p.dy) / 2)) {
+                cop = p;
+                break;
+              }
+            }
+            trail
+              ..clear()
+              ..add(pos);
+          }
+          stars = min(3, stars + 1);
+          siren = 14;
           v = -4;
           hit = 1.2;
           if (race) time = max(0, time - 2);
         }
       }
       if ((goal - Offset(x, z)).distance < 4) {
+        cash += 80;
         n++;
         flash = 1.5;
         boost = 1;
@@ -267,11 +426,15 @@ class Game extends State<Drive>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            '${race ? "${time.ceil()}s   •   $n / 8" : "FREE RIDE"}    •    Rs ${n * 80}',
+                            '${race ? "${time.ceil()}s   •   $n / 8" : "FREE RIDE"}    •    Rs $cash',
                             style: const TextStyle(color: gold),
                           ),
                           Text(
-                            flash > 0
+                            notice > 0
+                                ? message
+                                : stars > 0
+                                ? "POLICE  ${"★" * stars}  ${siren.ceil()}s"
+                                : flash > 0
                                 ? 'Delivered!  +80'
                                 : hit > .2
                                 ? 'Traffic!  Slow down'
@@ -279,6 +442,32 @@ class Game extends State<Drive>
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        button(
+                          !foot
+                              ? 'EXIT'
+                              : near(parked, 3.3) < 0
+                              ? 'FIND RIDE'
+                              : 'GET ${fleet[near(parked, 3.3)]}',
+                          changeRide,
+                          w: 106,
+                        ),
+                        if (near(shops, 4) >= 0)
+                          button(
+                            near(shops, 4).isEven
+                                ? 'CHAI  Rs10'
+                                : 'THALI  Rs20',
+                            () => buy(near(shops, 4)),
+                            hot: true,
+                            w: 106,
+                          ),
+                      ],
                     ),
                   ),
                   Align(
@@ -306,14 +495,14 @@ class Game extends State<Drive>
                             backgroundColor: ink,
                           ),
                         ),
-                        pad('BOOST', 'BOOST', 78),
+                        pad('BOOST', foot ? 'RUN' : 'BOOST', 78),
                         const SizedBox(height: 6),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            pad('REV', 'REV', 68),
+                            pad('REV', foot ? 'BACK' : 'REV', 68),
                             const SizedBox(width: 6),
-                            pad('GO', 'GO', 80),
+                            pad('GO', foot ? 'WALK' : 'GO', 80),
                           ],
                         ),
                       ],
@@ -372,7 +561,7 @@ class Game extends State<Drive>
                           ),
                         ),
                         Text(
-                          mode == 0 ? 'DRIVE' : 'Rs ${n * 80}',
+                          mode == 0 ? 'DRIVE' : 'Rs $cash',
                           style: const TextStyle(
                             color: gold,
                             fontSize: 52,
@@ -543,6 +732,68 @@ class City extends CustomPainter {
       c.drawPath(el.$2, brush..color = el.$3);
     }
     faces.clear();
+  }
+
+  void person(double x, double z, double a, int color, double swing) {
+    void limb(
+      double u,
+      double v,
+      double y,
+      double w,
+      double l,
+      double ht,
+      int col,
+    ) => box(
+      x + u * cos(a) + v * sin(a),
+      z - u * sin(a) + v * cos(a),
+      y,
+      w,
+      l,
+      ht,
+      col,
+      angle: a,
+    );
+    for (double k in [-1, 1]) {
+      limb(.145 * k, swing * k, .09, .22, .25, .74, 0x283550);
+      limb(.145 * k, swing * k + .05, 0, .23, .39, .14, 0x151828);
+      limb(.38 * k, -swing * k, .84, .15, .21, .55, color);
+      limb(.38 * k, -swing * k, .72, .15, .19, .16, 0xb56a44);
+    }
+    limb(0, 0, .78, .62, .39, .71, color);
+    limb(0, 0, 1.49, .4, .39, .41, 0xc57a4e);
+    limb(0, -.03, 1.81, .45, .45, .17, 0x312036);
+    limb(0, -.23, 1.1, .43, .1, .12, 0xffce50);
+  }
+
+  void vehicle(int id, Offset p, double a) {
+    if (id == 2) {
+      for (double k in [-.78, .78])
+        box(
+          p.dx + k * sin(a),
+          p.dy + k * cos(a),
+          0,
+          .27,
+          .62,
+          .67,
+          0x192132,
+          angle: a,
+        );
+      box(p.dx, p.dy, .46, .55, 1.8, .47, 0xf64c35, angle: a);
+      box(p.dx, p.dy, .92, .48, 1, .12, 0x232533, angle: a);
+      box(
+        p.dx + .75 * sin(a),
+        p.dy + .75 * cos(a),
+        1,
+        1,
+        .18,
+        .21,
+        0xffdf73,
+        angle: a,
+      );
+      if (g.ride == 2 && p == g.pos) person(p.dx, p.dy, a, 0x137cd1, 0);
+    } else {
+      auto(p.dx, p.dy, a, id == 0, 1);
+    }
   }
 
   void auto(double x, double z, double a, bool player, int i) {
@@ -720,6 +971,25 @@ class City extends CustomPainter {
               );
               detail(b + offset, 8.13, 5, .54, .23, .32, 0xffdfaa);
             }
+            if ((Offset(x, z) - g.pos).distance < 36) {
+              detail(b, 8.34, 3.31, 4.2, .88, .19, 0xffd097);
+              for (double k in [-1.9, 1.9])
+                detail(b + k, 8.35, 0, .26, .4, 2.7, 0xffe4b5);
+              for (int k = -2; k <= 2; k++) {
+                detail(
+                  b + k * .83,
+                  8.97,
+                  2.39,
+                  .8,
+                  .16,
+                  .34,
+                  k.isEven ? 0xffedbb : 0xcd4544,
+                );
+              }
+              detail(b, 8.83, 3.91, 4.1, .12, .1, 0x773531);
+              for (int k = -3; k <= 3; k++)
+                detail(b + k * .62, 8.83, 3.48, .085, .1, .44, 0x933e36);
+            }
             if (q == 0) {
               detail(0, 6.55, ht, 3, 3, 1.15, 0xffd492);
               detail(0, 6.55, ht + 1.15, 2, 2, .72, wall);
@@ -735,6 +1005,44 @@ class City extends CustomPainter {
     for (int i = 0; i < 10; i++) {
       final p = g.car(i);
       auto(p.dx, p.dy, i < 5 ? 0 : pi, false, i);
+    }
+    if (!menu) {
+      for (int i = 0; i < 3; i++) {
+        if (i != g.ride) vehicle(i, g.parked[i], g.angles[i]);
+      }
+      for (int i = 0; i < 32; i++) {
+        final xx = (i % 8 ~/ 2 - 2) * 32 + (i.isEven ? 6.5 : 25.5);
+        final zz = (i ~/ 8 - 2) * 32 + 16 + 8 * sin(g.t * .22 + i * 4.1);
+        if ((Offset(xx, zz) - g.pos).distance < 42)
+          person(
+            xx,
+            zz,
+            cos(g.t * .22 + i * 4.1) > 0 ? 0 : pi,
+            [0xf56c48, 0x23b590, 0x953e91, 0xffb927][(i + i ~/ 8) % 4],
+            sin(g.t * 7 + i) * .18,
+          );
+      }
+      for (int i = 0; i < Game.shops.length; i++) {
+        final p = Game.shops[i];
+        box(p.dx, p.dy, 0, 1.1, 2, .98, 0x008978);
+        box(p.dx, p.dy, 2.1, 1.65, 2.6, .23, 0xffdf73);
+        for (double k in [-.85, .85])
+          box(p.dx, p.dy + k, 1, .09, .09, 1.2, 0x674033);
+        box(p.dx, p.dy, 1, .43, .43, .4, 0xf0a650);
+      }
+      if (g.stars > 0) {
+        auto(g.cop.dx, g.cop.dy, g.heading, false, 2);
+        box(
+          g.cop.dx,
+          g.cop.dy,
+          1.76,
+          1.2,
+          .4,
+          .28,
+          (g.t * 6).floor().isEven ? 0xff2244 : 0x3377ff,
+          angle: g.heading,
+        );
+      }
     }
     final target = g.goal;
     final ang = atan2(target.dx - g.x, target.dy - g.z);
@@ -770,7 +1078,19 @@ class City extends CustomPainter {
       ),
       brush..color = Colors.black38,
     );
-    auto(g.x, g.z, g.a, true, 0);
+    if (menu) {
+      auto(g.x, g.z, g.a, true, 0);
+    } else if (g.foot) {
+      person(
+        g.x,
+        g.z,
+        g.a,
+        0x137cd1,
+        sin(g.t * 10) * min(.23, g.v.abs() * .06),
+      );
+    } else {
+      vehicle(g.ride, g.pos, g.a);
+    }
     flush();
     void decal(
       String label,
@@ -798,9 +1118,11 @@ class City extends CustomPainter {
       text.dispose();
     }
 
-    decal('G U L A B I', 1.54, 1.44, .136, cream);
-    decal('RJ 14', .46, 1.58, .133, ink);
-    decal('◆  JAIPUR  ◆', .94, 1.48, .119, cream);
+    if (menu || g.ride == 0) {
+      decal('G U L A B I', 1.54, 1.44, .136, cream);
+      decal('RJ 14', .46, 1.58, .105, ink);
+      decal('◆  JAIPUR  ◆', .94, 1.48, .119, cream);
+    }
     if (g.mode != 1) return;
     if (g.hit > .99) c.drawRect(sky, brush..color = Colors.red.withAlpha(55));
     c.save();
@@ -820,6 +1142,11 @@ class City extends CustomPainter {
       c.drawLine(Offset(-69, r), Offset(69, r), brush);
       c.drawLine(Offset(r, -69), Offset(r, 69), brush);
     }
+    for (final p in Game.shops) c.drawCircle(p, 4, brush..color = gold);
+    for (int i = 0; i < 3; i++)
+      if (i != g.ride)
+        c.drawCircle(g.parked[i], 4, brush..color = const Color(0xff52ceff));
+    if (g.stars > 0) c.drawCircle(g.cop, 6, brush..color = Colors.red);
     c.drawCircle(target, 7, brush..color = const Color(0xff55ffcc));
     c.translate(g.x, g.z);
     c.rotate(-g.a);
